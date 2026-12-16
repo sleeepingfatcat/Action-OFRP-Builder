@@ -1,166 +1,181 @@
 name: Recovery Build
+run-name: OrangeFox latest - Realme C12 RUI2
 
 on:
   workflow_dispatch:
-    inputs:
-      SYNC_URL:
-        description: 'SYNC_URL'
-        required: true
-        default: 'https://gitlab.com/OrangeFox/sync.git'
-      MANIFEST_BRANCH:
-        description: 'MANIFEST_BRANCH'
-        required: true
-        default: '11.0'
-      DEVICE_TREE_URL:
-        description: 'DEVICE_TREE_URL'
-        required: true
-        default: 'https://github.com/Frostleaft07/twrp_realme_RMX2185'
-      DEVICE_TREE_BRANCH:
-        description: 'DEVICE_TREE_BRANCH'
-        required: true
-        default: 'ofox-UI2'
-      DEVICE_PATH:
-        description: 'DEVICE_PATH'
-        required: true
-        default: 'device/realme/RMX2185'
-      COMMON_TREE_URL:
-        description: 'COMMON_TREE_URL (if no common tree, leave blank)'
-        required: false
-      COMMON_PATH:
-        description: 'COMMON_PATH (if no common tree, leave blank)'
-        required: false
-      DEVICE_NAME:
-        description: 'DEVICE_NAME'
-        required: true
-        default: 'RMX2185'
-      MAKEFILE_NAME:
-        description: 'MAKEFILE_NAME'
-        required: true
-        default: 'ofox_RMX2185'
-      BUILD_TARGET:
-        description: 'BUILD_TARGET'
-        required: true
-        default: 'recovery'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orangefox-c12-rui2
+  cancel-in-progress: false
 
 jobs:
   build:
-    if: github.event.repository.owner.id == github.event.sender.id
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    env:
+      FOX_BUILD_DEVICE: RMX2185
+      FOX_BUILD_TYPE: Unofficial
+      FOX_VARIANT: RUI2
+      OF_MAINTAINER: sleeepingfatcat
+      OF_DEFAULT_KEYMASTER_VERSION: '4.0'
+      OF_FIX_DECRYPTION_ON_DATA_MEDIA: '1'
+      OF_NO_TREBLE_COMPATIBILITY_CHECK: '1'
+      OF_FORCE_PREBUILT_KERNEL: '1'
+      OF_DISABLE_MIUI_SPECIFIC_FEATURES: '1'
+      FOX_USE_TAR_BINARY: '1'
+      FOX_USE_BUSYBOX_BINARY: '1'
+      FOX_USE_XZ_UTILS: '1'
+      TARGET_DEVICE_ALT: RMX2189,rmx2189,RMX2185,rmx2185
     steps:
- 
-    # You might want to Checkout your repo first, but not mandatory
-    - name: Check Out
-      uses: actions/checkout@v4
+      - name: Checkout builder
+        uses: actions/checkout@v4
 
-    # Cleanup The Actions Workspace Using Custom Composite Run Actions
-    - name: Cleanup
-      uses: rokibhasansagar/slimhub_actions@main
+      - name: Free runner disk space
+        uses: rokibhasansagar/slimhub_actions@main
 
-    - name: Initialize workspace
-      run: |
-        mkdir workspace
-        cd workspace
-        echo "workspace-folder=$(pwd)" >> $GITHUB_OUTPUT
-      id: pwd
+      - name: Prepare Android build environment
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32z1-dev \
+            libc6-dev libelf-dev libgl1-mesa-dev liblz4-tool libncurses5 \
+            libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils lzop \
+            patch pngcrush python-is-python3 python3 rsync schedtool \
+            squashfs-tools unzip wget xsltproc zip zlib1g-dev
+          sudo curl -fL --retry 3 https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod 755 /usr/local/bin/repo
+          git config --global user.name 'OrangeFox Builder'
+          git config --global user.email 'builder@users.noreply.github.com'
+          mkdir -p workspace logs artifacts
 
-    - name: Prepare the build environment
-      run: |
-        sudo apt update && sudo apt upgrade -y
-        DEBIAN_FRONTEND=noninteractive sudo apt install -yq \
-            linux-modules-extra-$(uname -r) \
-            git python3 tar aria2
-        git clone https://gitlab.com/OrangeFox/misc/scripts
-        cd scripts
-        sudo bash setup/android_build_env.sh
-        sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
-        sudo bash setup/install_android_sdk.sh
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      - name: Install Java 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
 
-    - name: Install OpenJDK
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'zulu'
-        java-version: '11'
+      - name: Configure swap
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 12
 
-    - name: Setup SSH Keys
-      if: ${{ startsWith(github.event.inputs.MANIFEST_URL, 'git@github.com') || 
-          startsWith(github.event.inputs.DEVICE_TREE_URL, 'git@github.com') ||
-          startsWith(github.event.inputs.COMMON_TREE_URL, 'git@github.com') }}
-      uses: webfactory/ssh-agent@v0.9.0
-      with:
-          ssh-private-key: |
-            ${{ secrets.SSH_PRIVATE_KEY }}
+      - name: Sync current OrangeFox 12.1 sources
+        run: |
+          set -o pipefail
+          git clone --depth=1 https://gitlab.com/OrangeFox/sync.git workspace/sync
+          cd workspace/sync
+          ./orangefox_sync.sh --branch 12.1 --path "$GITHUB_WORKSPACE/workspace/fox" 2>&1 | tee "$GITHUB_WORKSPACE/logs/sync.log"
+          test -f "$GITHUB_WORKSPACE/workspace/fox/build/envsetup.sh"
+          test -f "$GITHUB_WORKSPACE/workspace/fox/vendor/recovery/OrangeFox_vendor.sh"
 
-    - name: Sync OrangeFox sources and minimal manifest
-      run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}
-        git clone ${{ github.event.inputs.SYNC_URL }}
-        cd sync
-        git config --global user.name name
-        git config --global user.email build@bot.com
-        git reset --hard 1af4e5a3897b4ced37e47bba345909e2712775df
-        ./orangefox_sync.sh --branch ${{ github.event.inputs.MANIFEST_BRANCH }} --path ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      - name: Fetch and adapt the RUI2 device tree
+        working-directory: workspace/fox
+        run: |
+          git init device/realme/RMX2185
+          git -C device/realme/RMX2185 remote add origin https://github.com/Frostleaft07/twrp_realme_RMX2185.git
+          git -C device/realme/RMX2185 fetch --depth=1 origin cd1eb177f690156aae267f1c55a8eeb33c26a7c4
+          git -C device/realme/RMX2185 checkout --detach FETCH_HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          tree = Path('device/realme/RMX2185')
+          board = tree / 'BoardConfig.mk'
+          text = board.read_text()
+          text = text.replace('TARGET_OTA_ASSERT_DEVICE := RMX2185,rmx2185', 'TARGET_OTA_ASSERT_DEVICE := RMX2185,rmx2185,RMX2189,rmx2189')
+          # The Android 11 ashmemd modules do not exist in the 12.1 sources.
+          text = re.sub(r'^.*(?:ashmemd_aidl_interface-cpp|libashmemd_client).*\n?', '', text, flags=re.M)
+          # Close the two makefile lists after removing the obsolete entries.
+          text = re.sub(r'(libpuresoftkeymasterdevice(?:\.so)?) \\\n', r'\1\n', text)
+          text += '\n# Realme UI 2 / Android 11 FBE policy.\nTW_INCLUDE_CRYPTO_FBE := true\nTW_INCLUDE_FBE_METADATA_DECRYPT := true\n'
+          board.write_text(text)
+          product = tree / 'ofox_RMX2185.mk'
+          text = product.read_text()
+          text = re.sub(r'^(?:FOX_|OF_).*\n?', '', text, flags=re.M)
+          text = text.replace('PRODUCT_MODEL := RMX2185', 'PRODUCT_MODEL := realme C12')
+          product.write_text(text)
+          fstab = tree / 'recovery/root/system/etc/recovery.fstab'
+          fstab.write_text(fstab.read_text().replace('wait,,', 'wait,'))
+          PY
+          # Save the complete adapted tree and its changes with every build.
+          git -C device/realme/RMX2185 diff > "$GITHUB_WORKSPACE/logs/device-tree.patch"
+          tar --exclude=.git -czf "$GITHUB_WORKSPACE/artifacts/device-tree-RUI2.tar.gz" -C device/realme RMX2185
+          repo manifest -r -o "$GITHUB_WORKSPACE/logs/manifest.xml"
+          for project in bootable/recovery vendor/recovery system/vold system/update_engine; do
+            printf '%s ' "$project" >> "$GITHUB_WORKSPACE/logs/source-revisions.txt"
+            git -C "$project" rev-parse HEAD >> "$GITHUB_WORKSPACE/logs/source-revisions.txt"
+          done
+          git -C ../sync rev-parse HEAD >> "$GITHUB_WORKSPACE/logs/source-revisions.txt"
 
-    - name: Clone device tree
-      run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
-        git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.DEVICE_PATH }}
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      - name: Compile OrangeFox recovery
+        working-directory: workspace/fox
+        run: |
+          set -o pipefail
+          # Android envsetup is not compatible with bash nounset.
+          set +u
+          source build/envsetup.sh
+          lunch ofox_RMX2185-eng > "$GITHUB_WORKSPACE/logs/lunch.log" 2>&1 || { cat "$GITHUB_WORKSPACE/logs/lunch.log"; exit 1; }
+          cat "$GITHUB_WORKSPACE/logs/lunch.log"
+          mka adbd recoveryimage -j4 2>&1 | tee "$GITHUB_WORKSPACE/logs/build.log"
 
-    - name: Clone common tree
-      if: |
-        github.event.inputs.COMMON_TREE_URL != null
-        && github.event.inputs.COMMON_PATH != null
-      run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
-        git clone ${{ github.event.inputs.COMMON_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.COMMON_PATH }}
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+      - name: Validate and collect recovery outputs
+        working-directory: workspace/fox
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, struct
+          out = Path('out/target/product/RMX2185')
+          image = out / 'recovery.img'
+          assert image.is_file() and image.stat().st_size > 0, 'recovery.img missing'
+          assert image.stat().st_size <= 102760448, 'Recovery exceeds the device tree partition size'
+          with image.open('rb') as f:
+              assert f.read(8) == b'ANDROID!', 'Unexpected recovery image magic'
+              f.seek(40)
+              assert struct.unpack('<I', f.read(4))[0] == 2, 'Expected boot image header v2'
+          destination = Path('../../artifacts')
+          shutil.copy2(image, destination / 'OrangeFox-Unofficial-C12-RUI2.img')
+          zips = list(out.glob('OrangeFox*.zip'))
+          assert zips, 'OrangeFox installer ZIP missing'
+          for file in zips:
+              shutil.copy2(file, destination / file.name)
+          PY
+          cd "$GITHUB_WORKSPACE/artifacts"
+          sha256sum *.img *.zip device-tree-RUI2.tar.gz > SHA256SUMS.txt
 
-    - name: Set Swap Space
-      uses: pierotofy/set-swap-space@master
-      with:
-        swap-size-gb: 12
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-C12-RUI2-logs
+          path: logs/
+          if-no-files-found: ignore
+          retention-days: 14
 
-    - name: apply patches
-      run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/bootable/recovery
-        curl -Lo patch1 https://github.com/HemanthJabalpuri/twrp_realme_RMX2185/releases/download/R11.1_0/0001-String-fixes-and-added-some-shell-functions-a11.patch.txt
-        curl -Lo patch2 https://github.com/HemanthJabalpuri/twrp_realme_RMX2185/releases/download/R11.1_0/0001-Super-as-Super-only.patch-a11.txt
-        patch -p1< patch1 && patch -p1< patch2
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
-      continue-on-error: true
+      - name: Upload recovery and device sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-C12-RUI2
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
 
-    - name: Building recovery
-      run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}
-        set +e
-        source build/envsetup.sh
-        export ALLOW_MISSING_DEPENDENCIES=true
-        set -e
-        lunch ${{ github.event.inputs.MAKEFILE_NAME }}-eng && make clean && mka adbd ${{ github.event.inputs.BUILD_TARGET }}image -j$(nproc --all)
-      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
-      continue-on-error: true
-
-    - name: Check the output directory before uploading
-      run: |
-        ls -al ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/
-        echo
-        ls -al ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/
-
-    - name: Upload to Release
-      uses: softprops/action-gh-release@v2
-      with:
-        files: |
-          ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.img
-          ${{ steps.pwd.outputs.workspace-folder }}/fox_${{ github.event.inputs.MANIFEST_BRANCH }}/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
-        name: ${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
-        tag_name: ${{ github.run_id }}
-        body: |
-          Manifest: ${{ github.event.inputs.MANIFEST_BRANCH }}
-          Device: ${{ github.event.inputs.DEVICE_NAME }}
-          Target: ${{ github.event.inputs.BUILD_TARGET }}
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish unofficial test build
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: c12-rui2-${{ github.run_id }}
+          name: OrangeFox latest - Realme C12 RUI2 - ${{ github.run_id }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: artifacts/*
+          body: |
+            Unofficial test build for realme C12 (RMX2189) on Realme UI 2 / Android 11 firmware.
+            Built from current OrangeFox fox_12.1 sources, using the shared RMX2185 RUI2 device tree.
+            The OrangeFox release version is determined by upstream, not the manifest branch number.
+            Hardware boot, touch, storage mounting and PIN/password decryption require device testing.
+            Source tree, checksums, build logs and resolved source revisions are included in this run.
