@@ -117,11 +117,24 @@ jobs:
         working-directory: workspace/fox
         run: |
           set -o pipefail
-          # Android envsetup is not compatible with bash nounset.
-          set +u
-          source build/envsetup.sh
-          lunch ofox_RMX2185-eng > "$GITHUB_WORKSPACE/logs/lunch.log" 2>&1 || { cat "$GITHUB_WORKSPACE/logs/lunch.log"; exit 1; }
+          # Android setup performs optional probes that return nonzero.
+          # Keep errexit and nounset disabled until setup and lunch finish.
+          set +e +u
+          source build/envsetup.sh > "$GITHUB_WORKSPACE/logs/envsetup.log" 2>&1
+          setup_status=$?
+          cat "$GITHUB_WORKSPACE/logs/envsetup.log"
+          printf 'envsetup exit status: %s\n' "$setup_status"
+          if ! declare -F lunch >/dev/null || ! declare -F mka >/dev/null; then
+            echo 'Android build functions were not initialized.'
+            exit 1
+          fi
+          lunch ofox_RMX2185-eng > "$GITHUB_WORKSPACE/logs/lunch.log" 2>&1
+          lunch_status=$?
           cat "$GITHUB_WORKSPACE/logs/lunch.log"
+          if [ "$lunch_status" -ne 0 ]; then
+            exit "$lunch_status"
+          fi
+          set -e -o pipefail
           mka adbd recoveryimage -j4 2>&1 | tee "$GITHUB_WORKSPACE/logs/build.log"
 
       - name: Validate and collect recovery outputs
